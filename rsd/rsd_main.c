@@ -86,6 +86,9 @@ int main(int argc, char **argv)
 		srv.session_timeout = 10;
 	srv.tcp_sndbuf = rss_config_get_int(dctx.cfg, "rtsp", "tcp_sndbuf", 64 * 1024);
 	srv.sendq_slots = rss_config_get_int(dctx.cfg, "rtsp", "sendq_slots", RSD_SENDQ_SLOTS);
+	srv.ip_tos = rss_config_get_int(dctx.cfg, "rtsp", "ip_tos", 0);
+	if (srv.ip_tos < 0 || srv.ip_tos > 255)
+		srv.ip_tos = 0;
 	srv.rtcp_sr = rss_config_get_bool(dctx.cfg, "rtsp", "rtcp_sr", true);
 	srv.idr_on_join = rss_config_get_bool(dctx.cfg, "rtsp", "idr_on_join", true);
 	srv.jpeg_enabled = rss_config_get_bool(dctx.cfg, "rtsp", "jpeg", false);
@@ -186,8 +189,8 @@ int main(int argc, char **argv)
 #endif
 
 	RSS_INFO("RTSP listening on port %d%s", srv.port, tls_enabled ? " (TLS)" : "");
-	RSS_DEBUG("  max_clients=%d session_timeout=%d tcp_sndbuf=%d sendq_slots=%d rtcp_sr=%d", srv.max_clients,
-		  srv.session_timeout, srv.tcp_sndbuf, srv.sendq_slots, srv.rtcp_sr);
+	RSS_DEBUG("  max_clients=%d session_timeout=%d tcp_sndbuf=%d sendq_slots=%d ip_tos=0x%02x rtcp_sr=%d", srv.max_clients,
+		  srv.session_timeout, srv.tcp_sndbuf, srv.sendq_slots, srv.ip_tos, srv.rtcp_sr);
 
 	ret = rsd_server_init(&srv);
 	if (ret != 0) {

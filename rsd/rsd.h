@@ -236,6 +236,7 @@ typedef struct rsd_server {
 	int session_timeout; /* RTSP session timeout in seconds */
 	int tcp_sndbuf;	     /* TCP send buffer size (bytes) */
 	int sendq_slots; /* per-client send queue depth ([rtsp] sendq_slots) */
+	int ip_tos; /* TOS/DSCP byte for RTSP sockets, 0 = leave alone ([rtsp] ip_tos) */
 	bool rtcp_sr;	     /* send RTCP Sender Reports (default true) */
 	bool jpeg_enabled;   /* expose JPEG streams (default false) */
 	bool sei_timecode;   /* per-frame ST 0604 UTC SEI (default true) */

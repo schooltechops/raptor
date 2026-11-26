@@ -219,6 +219,19 @@ static void accept_client(rsd_server_t *srv)
 			RSS_DEBUG("TCP send buffer requested=%d actual=%d", sndbuf, actual);
 	}
 
+	/* [rtsp] ip_tos: mark the media socket (e.g. 0xa0 = DSCP CS5). Wi-Fi
+	 * drivers map the precedence bits to a WMM access category; video's
+	 * backoff window stays at 7-15 slots where best effort grows to 1023,
+	 * so on a crowded 2.4 GHz channel stalls stay short. Sockets are
+	 * dual-stack (IPv4-mapped peers), so set both families. */
+	if (srv->ip_tos > 0) {
+		int tos = srv->ip_tos, prio = (srv->ip_tos >> 5) & 7;
+		if (setsockopt(fd, IPPROTO_IP, IP_TOS, &tos, sizeof(tos)) != 0)
+			RSS_DEBUG("IP_TOS: %s", strerror(errno));
+		setsockopt(fd, IPPROTO_IPV6, IPV6_TCLASS, &tos, sizeof(tos));
+		setsockopt(fd, SOL_SOCKET, SO_PRIORITY, &prio, sizeof(prio));
+	}
+
 	rsd_client_t *client = calloc(1, sizeof(*client));
 	if (!client) {
 		close(fd);
