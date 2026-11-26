@@ -265,7 +265,7 @@ void *rsd_client_send_thread(void *arg)
 
 		rsd_sendq_entry_t entry = q->entries[q->tail];
 		q->entries[q->tail].data = NULL;
-		q->tail = (q->tail + 1) % RSD_SENDQ_SLOTS;
+		q->tail = (q->tail + 1) % q->slots;
 		q->count--;
 		pthread_mutex_unlock(&q->lock);
 

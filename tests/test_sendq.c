@@ -33,7 +33,7 @@ static int snapshot(rsd_sendq_t *q, uint8_t *types, uint32_t *ts, int max)
 {
 	int n = 0;
 	for (int i = 0; i < q->count && n < max; i++) {
-		int idx = (q->tail + i) % RSD_SENDQ_SLOTS;
+		int idx = (q->tail + i) % q->slots;
 		types[n] = q->entries[idx].type;
 		ts[n] = q->entries[idx].rtp_ts;
 		n++;
@@ -271,6 +271,62 @@ TEST destroy_frees_pending_entries(void)
 	PASS();
 }
 
+/* [rtsp] sendq_slots: a deeper queue absorbs a longer client stall before
+ * the video-overflow policy kicks in; the policy itself is unchanged. */
+TEST configurable_depth_overflows_at_its_own_size(void)
+{
+	rsd_sendq_t q;
+	ASSERT_EQ(0, rsd_sendq_init_slots(&q, 64));
+	ASSERT_EQ(64, q.slots);
+
+	ASSERT_EQ(RSD_SENDQ_OK, push_a(&q, 1));
+	for (uint32_t i = 0; i < 63; i++)
+		ASSERT_EQ(RSD_SENDQ_OK, push_v(&q, 100 + i));
+	ASSERT_EQ(64, q.count);
+	ASSERT_EQ(0u, q.overflows);
+
+	/* the 65th entry overflows: video dropped, queued audio kept */
+	ASSERT_EQ(RSD_SENDQ_DROPPED, push_v(&q, 500));
+	ASSERT_EQ(1u, q.overflows);
+	ASSERT_EQ(1, q.count);
+	ASSERT_EQ(RSD_FRAME_AUDIO, q.entries[q.tail].type);
+	ASSERT_EQ(1u, q.entries[q.tail].rtp_ts);
+
+	/* the ring wraps correctly past the old fixed size */
+	for (uint32_t i = 0; i < 63; i++)
+		ASSERT_EQ(RSD_SENDQ_OK, push_v(&q, 600 + i));
+	uint8_t types[64];
+	uint32_t ts[64];
+	ASSERT_EQ(64, snapshot(&q, types, ts, 64));
+	ASSERT_EQ(662u, ts[63]);
+
+	rsd_sendq_destroy(&q);
+	PASS();
+}
+
+TEST depth_is_clamped(void)
+{
+	rsd_sendq_t q;
+	ASSERT_EQ(0, rsd_sendq_init_slots(&q, 2));
+	ASSERT_EQ(RSD_SENDQ_MIN_SLOTS, q.slots);
+	rsd_sendq_destroy(&q);
+	ASSERT_EQ(0, rsd_sendq_init_slots(&q, 1 << 20));
+	ASSERT_EQ(RSD_SENDQ_MAX_SLOTS, q.slots);
+	rsd_sendq_destroy(&q);
+	PASS();
+}
+
+TEST default_init_keeps_default_depth(void)
+{
+	rsd_sendq_t q;
+	ASSERT_EQ(0, rsd_sendq_init(&q));
+	ASSERT_EQ(RSD_SENDQ_SLOTS, q.slots);
+	rsd_sendq_destroy(&q);
+	ASSERT_EQ(NULL, q.entries);
+	ASSERT_EQ(NULL, q.scratch);
+	PASS();
+}
+
 SUITE(sendq_suite)
 {
 	RUN_TEST(push_pop_order_preserved);
@@ -282,4 +338,7 @@ SUITE(sendq_suite)
 	RUN_TEST(sei_spliced_before_first_vcl);
 	RUN_TEST(shutdown_rejects_pushes);
 	RUN_TEST(destroy_frees_pending_entries);
+	RUN_TEST(configurable_depth_overflows_at_its_own_size);
+	RUN_TEST(depth_is_clamped);
+	RUN_TEST(default_init_keeps_default_depth);
 }

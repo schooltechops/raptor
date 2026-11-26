@@ -18,7 +18,9 @@
  * waiting for any send thread to finish. The memcpy cost is small
  * next to the send-latency hit we'd otherwise take from a barrier
  * wait, especially on slow single-core SoCs. */
-#define RSD_SENDQ_SLOTS	  32
+#define RSD_SENDQ_SLOTS	  32   /* default depth ([rtsp] sendq_slots) */
+#define RSD_SENDQ_MIN_SLOTS 8
+#define RSD_SENDQ_MAX_SLOTS 1024
 #define RSD_FRAME_VIDEO	  0
 #define RSD_FRAME_AUDIO	  1
 #define RSD_SENDQ_OK	  0
@@ -37,7 +39,9 @@ typedef struct {
 } rsd_sendq_entry_t;
 
 typedef struct {
-	rsd_sendq_entry_t entries[RSD_SENDQ_SLOTS];
+	rsd_sendq_entry_t *entries; /* ring of `slots` entries */
+	rsd_sendq_entry_t *scratch; /* `slots` entries, used while dropping video */
+	int slots;
 	int head;
 	int tail;
 	int count;
@@ -48,19 +52,27 @@ typedef struct {
 	 * Discard accounting. One queue carries both streams, audio pushes at
 	 * 50/s against video's 30/s, and a single video entry can hold the send
 	 * thread for the length of an IDR's worth of blocking writes -- so
-	 * RSD_SENDQ_SLOTS is about 400ms of a 25fps video plus AAC stream. This
+	 * the default RSD_SENDQ_SLOTS is about 400ms of a 25fps video plus AAC stream. This
 	 * absorbs ordinary Wi-Fi scheduling stalls without growing the queue far
 	 * enough to hide a genuinely slow client. Without these counters an
 	 * overflow is indistinguishable from a capture fault, which is exactly
 	 * the confusion that cost a round of board testing on the
 	 * audio dropouts.
+	 *
+	 * On a busy 2.4 GHz link a client can stall for 1-3 s; every overflow
+	 * then drops video to the next IDR (a visible freeze). [rtsp]
+	 * sendq_slots raises the depth for such links: the queue only fills
+	 * while the client is stalled, so a deeper queue costs memory, not
+	 * steady-state latency.
 	 */
 	uint32_t drop_audio; /* audio entries discarded to overflow */
 	uint32_t drop_video; /* video entries discarded to overflow */
 	uint32_t overflows;  /* times the queue was full on push */
 } rsd_sendq_t;
 
-int rsd_sendq_init(rsd_sendq_t *q);
+int rsd_sendq_init(rsd_sendq_t *q); /* RSD_SENDQ_SLOTS deep */
+/* slots is clamped to [RSD_SENDQ_MIN_SLOTS, RSD_SENDQ_MAX_SLOTS] */
+int rsd_sendq_init_slots(rsd_sendq_t *q, int slots);
 void rsd_sendq_destroy(rsd_sendq_t *q);
 void rsd_sendq_release_entry(rsd_sendq_entry_t *e);
 /* Caller holds q->lock. */

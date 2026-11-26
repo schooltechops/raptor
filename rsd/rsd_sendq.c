@@ -14,16 +14,39 @@
 
 #include "rsd_sendq.h"
 
-int rsd_sendq_init(rsd_sendq_t *q)
+int rsd_sendq_init_slots(rsd_sendq_t *q, int slots)
 {
 	memset(q, 0, sizeof(*q));
-	if (pthread_mutex_init(&q->lock, NULL) != 0)
-		return -1;
-	if (pthread_cond_init(&q->cond, NULL) != 0) {
-		pthread_mutex_destroy(&q->lock);
+	if (slots < RSD_SENDQ_MIN_SLOTS)
+		slots = RSD_SENDQ_MIN_SLOTS;
+	if (slots > RSD_SENDQ_MAX_SLOTS)
+		slots = RSD_SENDQ_MAX_SLOTS;
+	q->entries = calloc((size_t)slots, sizeof(*q->entries));
+	q->scratch = calloc((size_t)slots, sizeof(*q->scratch));
+	if (!q->entries || !q->scratch) {
+		free(q->entries);
+		free(q->scratch);
+		q->entries = q->scratch = NULL;
 		return -1;
 	}
+	q->slots = slots;
+	if (pthread_mutex_init(&q->lock, NULL) != 0)
+		goto fail;
+	if (pthread_cond_init(&q->cond, NULL) != 0) {
+		pthread_mutex_destroy(&q->lock);
+		goto fail;
+	}
 	return 0;
+fail:
+	free(q->entries);
+	free(q->scratch);
+	q->entries = q->scratch = NULL;
+	return -1;
+}
+
+int rsd_sendq_init(rsd_sendq_t *q)
+{
+	return rsd_sendq_init_slots(q, RSD_SENDQ_SLOTS);
 }
 
 void rsd_sendq_release_entry(rsd_sendq_entry_t *e)
@@ -36,11 +59,14 @@ void rsd_sendq_destroy(rsd_sendq_t *q)
 {
 	while (q->count > 0) {
 		rsd_sendq_release_entry(&q->entries[q->tail]);
-		q->tail = (q->tail + 1) % RSD_SENDQ_SLOTS;
+		q->tail = (q->tail + 1) % q->slots;
 		q->count--;
 	}
 	pthread_cond_destroy(&q->cond);
 	pthread_mutex_destroy(&q->lock);
+	free(q->entries);
+	free(q->scratch);
+	q->entries = q->scratch = NULL;
 }
 
 /*
@@ -51,13 +77,13 @@ void rsd_sendq_destroy(rsd_sendq_t *q)
  */
 static void sendq_drop_video_locked(rsd_sendq_t *q)
 {
-	rsd_sendq_entry_t audio[RSD_SENDQ_SLOTS];
+	rsd_sendq_entry_t *audio = q->scratch; /* sized like the ring: no stack array */
 	int audio_count = 0;
 
 	while (q->count > 0) {
 		rsd_sendq_entry_t entry = q->entries[q->tail];
 		q->entries[q->tail].data = NULL;
-		q->tail = (q->tail + 1) % RSD_SENDQ_SLOTS;
+		q->tail = (q->tail + 1) % q->slots;
 		q->count--;
 
 		if (entry.type == RSD_FRAME_AUDIO) {
@@ -72,7 +98,7 @@ static void sendq_drop_video_locked(rsd_sendq_t *q)
 	q->tail = 0;
 	for (int i = 0; i < audio_count; i++) {
 		q->entries[q->head] = audio[i];
-		q->head = (q->head + 1) % RSD_SENDQ_SLOTS;
+		q->head = (q->head + 1) % q->slots;
 		q->count++;
 	}
 }
@@ -89,7 +115,7 @@ static void sendq_drop_video_locked(rsd_sendq_t *q)
 bool rsd_sendq_take_audio_locked(rsd_sendq_t *q, rsd_sendq_entry_t *out)
 {
 	for (int i = 0; i < q->count; i++) {
-		int idx = (q->tail + i) % RSD_SENDQ_SLOTS;
+		int idx = (q->tail + i) % q->slots;
 		if (q->entries[idx].type != RSD_FRAME_AUDIO)
 			continue;
 
@@ -97,12 +123,12 @@ bool rsd_sendq_take_audio_locked(rsd_sendq_t *q, rsd_sendq_entry_t *out)
 		q->entries[idx].data = NULL;
 		/* Shift the entries behind it forward to fill the gap */
 		for (int j = i; j > 0; j--) {
-			int dst = (q->tail + j) % RSD_SENDQ_SLOTS;
-			int src = (q->tail + j - 1) % RSD_SENDQ_SLOTS;
+			int dst = (q->tail + j) % q->slots;
+			int src = (q->tail + j - 1) % q->slots;
 			q->entries[dst] = q->entries[src];
 		}
 		q->entries[q->tail].data = NULL;
-		q->tail = (q->tail + 1) % RSD_SENDQ_SLOTS;
+		q->tail = (q->tail + 1) % q->slots;
 		q->count--;
 		return true;
 	}
@@ -171,7 +197,7 @@ int rsd_sendq_push_video(rsd_sendq_t *q, const uint8_t *data, uint32_t len, uint
 		return -1;
 	}
 
-	if (q->count >= RSD_SENDQ_SLOTS) {
+	if (q->count >= q->slots) {
 		q->overflows++;
 		sendq_drop_video_locked(q);
 		q->drop_video++; /* incoming pre-keyframe frame */
@@ -188,7 +214,7 @@ int rsd_sendq_push_video(rsd_sendq_t *q, const uint8_t *data, uint32_t len, uint
 	slot->type = RSD_FRAME_VIDEO;
 	slot->codec = 0;
 
-	q->head = (q->head + 1) % RSD_SENDQ_SLOTS;
+	q->head = (q->head + 1) % q->slots;
 	q->count++;
 
 	pthread_cond_signal(&q->cond);
@@ -215,7 +241,7 @@ int rsd_sendq_push_audio(rsd_sendq_t *q, uint32_t codec, const uint8_t *data, ui
 	 * Overflow used to flush the whole queue. That is a defensible video
 	 * policy -- a decoder that has lost frames wants the next IDR, not the
 	 * frames in between -- and the wrong one for audio, where every chunk
-	 * is independently useful: it discards up to RSD_SENDQ_SLOTS entries,
+	 * is independently useful: it discards up to q->slots entries,
 	 * a noticeable hole in the sound, to make room for 20ms of it. Worse, it
 	 * takes the queued video with it.
 	 *
@@ -226,7 +252,7 @@ int rsd_sendq_push_audio(rsd_sendq_t *q, uint32_t codec, const uint8_t *data, ui
 	 * frame has nowhere to go; drop the incoming one rather than start
 	 * evicting video behind the send thread's back.
 	 */
-	if (q->count >= RSD_SENDQ_SLOTS) {
+	if (q->count >= q->slots) {
 		rsd_sendq_entry_t victim;
 
 		q->overflows++;
@@ -251,7 +277,7 @@ int rsd_sendq_push_audio(rsd_sendq_t *q, uint32_t codec, const uint8_t *data, ui
 	slot->codec = codec;
 	slot->zerocopy = false; /* unused, kept for ABI compat */
 
-	q->head = (q->head + 1) % RSD_SENDQ_SLOTS;
+	q->head = (q->head + 1) % q->slots;
 	q->count++;
 
 	pthread_cond_signal(&q->cond);

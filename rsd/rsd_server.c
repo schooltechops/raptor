@@ -281,7 +281,7 @@ static void accept_client(rsd_server_t *srv)
 	/* Initialize send queue and thread before taking the lock —
 	 * readers block on clients_lock so keep the critical section short. */
 	pthread_mutex_init(&client->write_lock, NULL);
-	if (rsd_sendq_init(&client->sendq) != 0) {
+	if (rsd_sendq_init_slots(&client->sendq, srv->sendq_slots) != 0) {
 		pthread_mutex_destroy(&client->write_lock);
 		goto reject_client;
 	}
